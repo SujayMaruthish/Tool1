@@ -1,0 +1,314 @@
+
+# circularity_app.py
+import pandas as pd
+import numpy as np
+import streamlit as st
+import altair as alt
+
+st.set_page_config(page_title="Circularity & Emissions Explorer", layout="wide")
+st.title("Circularity & Emissions Explorer")
+st.write("Upload a CSV with product circularity attributes and Scope 1-3 emissions by lifecycle stage.")
+
+EXPECTED_COLS = [
+    "year","product","lifecycle_stage","scope","scope3_category","activity_amount","activity_unit",
+    "emissions_kgco2e","recycled_content_pct","take_back_rate_pct","repairability_score_0_10",
+    "recyclability_pct","remanufactured_pct","supplier","country"
+]
+
+# -----------------------------
+# Sample CSV generator (safe)
+# -----------------------------
+with st.expander("No file yet? Download a sample CSV"):
+    @st.cache_data
+    def sample_bytes():
+        sample = pd.DataFrame([
+            {
+                "product": "Laptop 14-inch",
+                "scope": "Scope 2",
+                "lifecycle_stage": "Manufacturing energy",
+                "scope3_category": "Fuel- & energy-related activities",
+                "activity_amount": 2500,
+                "activity_unit": "kWh",
+                "emissions_kgco2e": 720.0,
+                "recycled_content_pct": 38.5,
+                "take_back_rate_pct": 22.1,
+                "repairability_score_0_10": 8,
+                "recyclability_pct": 74.0,
+                "remanufactured_pct": 10.5,
+                "year": 2025,
+                "supplier": "Supplier A",
+                "country": "SE",
+            },
+            {
+                "product": "Laptop 14-inch",
+                "scope": "Scope 3",
+                "lifecycle_stage": "Purchased goods & services",
+                "scope3_category": "Purchased goods and services",
+                "activity_amount": 820,
+                "activity_unit": "kg",
+                "emissions_kgco2e": 1390.0,
+                "recycled_content_pct": 38.5,
+                "take_back_rate_pct": 22.1,
+                "repairability_score_0_10": 8,
+                "recyclability_pct": 74.0,
+                "remanufactured_pct": 10.5,
+                "year": 2025,
+                "supplier": "Supplier B",
+                "country": "DE",
+            },
+            {
+                "product": "Laptop 14-inch",
+                "scope": "Scope 3",
+                "lifecycle_stage": "Upstream transport",
+                "scope3_category": "Upstream transportation & distribution",
+                "activity_amount": 1300,
+                "activity_unit": "t.km",
+                "emissions_kgco2e": 110.0,
+                "recycled_content_pct": 38.5,
+                "take_back_rate_pct": 22.1,
+                "repairability_score_0_10": 8,
+                "recyclability_pct": 74.0,
+                "remanufactured_pct": 10.5,
+                "year": 2025,
+                "supplier": "Supplier C",
+                "country": "PL",
+            },
+            {
+                "product": "Laptop 14-inch",
+                "scope": "Scope 3",
+                "lifecycle_stage": "Use phase",
+                "scope3_category": "Use of sold products",
+                "activity_amount": 950,
+                "activity_unit": "kWh over lifetime",
+                "emissions_kgco2e": 230.0,
+                "recycled_content_pct": 38.5,
+                "take_back_rate_pct": 22.1,
+                "repairability_score_0_10": 8,
+                "recyclability_pct": 74.0,
+                "remanufactured_pct": 10.5,
+                "year": 2025,
+                "supplier": "-",
+                "country": "US",
+            },
+            {
+                "product": "Laptop 14-inch",
+                "scope": "Scope 3",
+                "lifecycle_stage": "End-of-life",
+                "scope3_category": "End-of-life treatment of sold products",
+                "activity_amount": 28,
+                "activity_unit": "kg waste",
+                "emissions_kgco2e": 5.6,
+                "recycled_content_pct": 38.5,
+                "take_back_rate_pct": 22.1,
+                "repairability_score_0_10": 8,
+                "recyclability_pct": 74.0,
+                "remanufactured_pct": 10.5,
+                "year": 2025,
+                "supplier": "-",
+                "country": "SE",
+            },
+        ])
+        return sample.to_csv(index=False).encode("utf-8")
+
+    st.download_button(
+        "Download sample",
+        data=sample_bytes(),
+        file_name="circularity_data.csv",
+        mime="text/csv",
+    )
+
+# -----------------------------
+# Upload
+# -----------------------------
+uploaded = st.file_uploader("Choose a CSV file", type=["csv"]) 
+if uploaded is None:
+    st.info("Upload a CSV to proceed. Use the sample above if needed.")
+    st.stop()
+
+df = pd.read_csv(uploaded)
+missing = [c for c in EXPECTED_COLS if c not in df.columns]
+if missing:
+    st.warning("Missing columns: " + ", ".join(missing) + ". The app will continue with available columns.")
+
+# Types
+if "year" in df.columns:
+    df["year"] = pd.to_numeric(df["year"], errors='coerce')
+if "emissions_kgco2e" in df.columns:
+    df["emissions_kgco2e"] = pd.to_numeric(df["emissions_kgco2e"], errors='coerce')
+
+# -----------------------------
+# Sidebar filters + Product switcher
+# -----------------------------
+st.sidebar.header("Filters")
+products = sorted(df["product"].dropna().unique()) if "product" in df.columns else []
+scopes = sorted(df["scope"].dropna().unique()) if "scope" in df.columns else []
+stages = sorted(df["lifecycle_stage"].dropna().unique()) if "lifecycle_stage" in df.columns else []
+years = sorted(df["year"].dropna().unique().tolist()) if "year" in df.columns else []
+
+p_sel = st.sidebar.multiselect("Products", products, default=products)
+s_sel = st.sidebar.multiselect("Scope", scopes, default=scopes)
+st_sel = st.sidebar.multiselect("Lifecycle stage", stages, default=stages)
+if years:
+    y_sel = st.sidebar.multiselect("Year", years, default=years)
+else:
+    y_sel = None
+
+# Quick product focus control (switch between products)
+focus = st.selectbox("Focus product", options=["All"] + products, index=0)
+
+f = df.copy()
+if p_sel and "product" in f.columns:
+    f = f[f["product"].isin(p_sel)]
+if focus != "All" and "product" in f.columns:
+    f = f[f["product"] == focus]
+if s_sel and "scope" in f.columns:
+    f = f[f["scope"].isin(s_sel)]
+if st_sel and "lifecycle_stage" in f.columns:
+    f = f[f["lifecycle_stage"].isin(st_sel)]
+if y_sel is not None and "year" in f.columns:
+    f = f[f["year"].isin(y_sel)]
+
+# -----------------------------
+# Product rename & what-if panel (ASCII-only placeholders)
+# -----------------------------
+with st.expander("Edit products / What-if"):
+    PLACEHOLDER_ALIAS = (
+        "Laptop 14-inch -> Laptop Pro 14
+"
+        "Desk Chair -> Ergonomic Chair"
+    )
+    st.caption("Rename products for display (mapping lines like: Old -> New)")
+    mapping_text = st.text_area("Alias mapping", value="", placeholder=PLACEHOLDER_ALIAS)
+    alias_map = {}
+    for line in mapping_text.splitlines():
+        if "->" in line:
+            old, new = line.split("->", 1)
+            alias_map[old.strip()] = new.strip()
+
+    # Apply alias for display only
+    f_display = f.copy()
+    if alias_map and "product" in f_display.columns:
+        f_display["product"] = f_display["product"].apply(lambda x: alias_map.get(x, x))
+
+    # What-if on circularity attributes for a selected product
+    if "product" in f.columns and len(f["product"].unique()) >= 1:
+        wi_product = st.selectbox("Select a product to tweak (what-if)", options=sorted(f["product"].unique()))
+        g = f[f["product"] == wi_product]
+        def avg(col, fallback):
+            return float(pd.to_numeric(g[col], errors='coerce').mean()) if col in g.columns else fallback
+        rc = st.slider("Recycled content %", 0.0, 100.0, float(round(avg("recycled_content_pct", 30.0), 1)))
+        tb = st.slider("Take-back rate %", 0.0, 100.0, float(round(avg("take_back_rate_pct", 10.0), 1)))
+        rep = st.slider("Repairability score (0-10)", 0.0, 10.0, float(round(avg("repairability_score_0_10", 5.0), 1)))
+        rcy = st.slider("Recyclability %", 0.0, 100.0, float(round(avg("recyclability_pct", 50.0), 1)))
+        rem = st.slider("Remanufactured %", 0.0, 100.0, float(round(avg("remanufactured_pct", 5.0), 1)))
+        apply_wi = st.checkbox("Apply what-if values to charts and KPIs", value=False)
+        if apply_wi:
+            mask = f_display["product"].isin([alias_map.get(wi_product, wi_product)])
+            for col, val in [
+                ("recycled_content_pct", rc),
+                ("take_back_rate_pct", tb),
+                ("repairability_score_0_10", rep),
+                ("recyclability_pct", rcy),
+                ("remanufactured_pct", rem),
+            ]:
+                if col in f_display.columns:
+                    f_display.loc[mask, col] = val
+
+else:
+    f_display = f.copy()
+
+# -----------------------------
+# Circularity score function
+# -----------------------------
+def circ_score(row):
+    rc = row.get("recycled_content_pct", 0) or 0
+    tb = row.get("take_back_rate_pct", 0) or 0
+    rep = row.get("repairability_score_0_10", 0) or 0
+    rep = (rep/10.0)*100.0
+    rcy = row.get("recyclability_pct", 0) or 0
+    rem = row.get("remanufactured_pct", 0) or 0
+    return 0.3*rc + 0.25*tb + 0.2*rep + 0.15*rcy + 0.1*rem
+
+if all(col in f_display.columns for col in [
+    "recycled_content_pct","take_back_rate_pct","repairability_score_0_10","recyclability_pct","remanufactured_pct"
+]):
+    circ = f_display.groupby("product", as_index=False).apply(
+        lambda g: pd.Series({"circularity_score": (g.apply(circ_score, axis=1)).mean()})
+    ).reset_index(drop=True)
+else:
+    circ = pd.DataFrame(columns=["product","circularity_score"])
+
+# -----------------------------
+# KPIs
+# -----------------------------
+k1,k2,k3,k4 = st.columns(4)
+with k1:
+    st.metric("Total Scope 1", f"{f_display.loc[f_display['scope']=='Scope 1','emissions_kgco2e'].sum():,.0f} kgCO2e" if 'emissions_kgco2e' in f_display.columns else "-")
+with k2:
+    st.metric("Total Scope 2", f"{f_display.loc[f_display['scope']=='Scope 2','emissions_kgco2e'].sum():,.0f} kgCO2e" if 'emissions_kgco2e' in f_display.columns else "-")
+with k3:
+    st.metric("Total Scope 3", f"{f_display.loc[f_display['scope']=='Scope 3','emissions_kgco2e'].sum():,.0f} kgCO2e" if 'emissions_kgco2e' in f_display.columns else "-")
+with k4:
+    st.metric("Avg. Circularity Score", f"{circ['circularity_score'].mean():.1f} / 100" if not circ.empty else "-")
+
+st.divider()
+
+# -----------------------------
+# Charts
+# -----------------------------
+left,right = st.columns(2)
+if all(c in f_display.columns for c in ["product","scope","emissions_kgco2e"]):
+    by_prod_scope = f_display.groupby(["product","scope"], as_index=False)["emissions_kgco2e"].sum()
+    stacked = alt.Chart(by_prod_scope).mark_bar().encode(
+        x=alt.X("sum(emissions_kgco2e):Q", title="Emissions (kgCO2e)"),
+        y=alt.Y("product:N", sort='-x'),
+        color=alt.Color("scope:N"),
+        tooltip=["product","scope","emissions_kgco2e"]
+    ).properties(title="Emissions by product & scope")
+    left.altair_chart(stacked, use_container_width=True)
+
+if all(c in f_display.columns for c in ["lifecycle_stage","emissions_kgco2e"]):
+    by_stage = f_display.groupby("lifecycle_stage", as_index=False)["emissions_kgco2e"].sum().sort_values("emissions_kgco2e", ascending=False)
+    bar = alt.Chart(by_stage).mark_bar().encode(
+        x=alt.X("emissions_kgco2e:Q", title="Emissions (kgCO2e)"),
+        y=alt.Y("lifecycle_stage:N", sort='-x', title="Lifecycle stage"),
+        tooltip=["lifecycle_stage","emissions_kgco2e"]
+    ).properties(title="Lifecycle stage hotspots")
+    right.altair_chart(bar, use_container_width=True)
+
+st.divider()
+
+if not circ.empty:
+    st.subheader("Circularity score by product")
+    circ_bar = alt.Chart(circ).mark_bar().encode(
+        x=alt.X("circularity_score:Q", title="Score (0-100)"),
+        y=alt.Y("product:N", sort='-x')
+    )
+    st.altair_chart(circ_bar, use_container_width=True)
+
+st.subheader("Detailed records")
+st.dataframe(f_display, use_container_width=True)
+
+csv_bytes = f_display.to_csv(index=False).encode("utf-8")
+st.download_button("Download filtered CSV", data=csv_bytes, file_name="filtered_circularity.csv", mime="text/csv")
+
+with st.expander("Data dictionary & notes"):
+    st.markdown(
+        """
+Required concepts
+- Scopes (GHG Protocol): Scope 1 (direct), Scope 2 (purchased energy), Scope 3 (value chain).
+- Scope 3 categories: Use standard category names (e.g., Purchased goods and services, Use of sold products).
+
+Key columns
+- product: Product or SKU name.
+- lifecycle_stage: Manufacturing energy, Purchased goods & services, Upstream transport, Use phase, End-of-life.
+- scope: Scope 1, Scope 2, Scope 3.
+- scope3_category: One of the GHG Protocol's 15 categories.
+- activity_amount + activity_unit: Optional activity data for traceability.
+- emissions_kgco2e: Emissions for the row (kgCO2e).
+- Circularity attributes per product: recycled_content_pct, take_back_rate_pct, repairability_score_0_10, recyclability_pct, remanufactured_pct.
+
+Circularity score
+A simple heuristic combining recycled content (30%), take-back (25%), repairability (20%), recyclability (15%), and remanufactured share (10%). Replace with your own model or MCI when available.
+        """
+    )
